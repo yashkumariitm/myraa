@@ -1,0 +1,6 @@
+{
+  "name": "Myraa",
+  "description": "Real-time voice-to-voice AI companion with expressive live audio, natural interruptions, and instant browser actions.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
