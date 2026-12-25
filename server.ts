@@ -59,6 +59,15 @@ import {
   MODE_SPECS,
   resolveModeAlias,
 } from './server/personaStore.ts';
+import {
+  clearLocalApiKey,
+  collectSystemStats,
+  getApiKeyStatus,
+  normalizeApiKey,
+  readLocalSecrets,
+  setMacSystemVolume,
+  writeLocalApiKey,
+} from './server/systemStats.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -262,14 +271,12 @@ async function synthesizeMacSayFallbackWav(
 dotenv.config({ path: ENV_PATHS });
 
 function getGeminiApiKey(): string | undefined {
-  const normalize = (val?: string) => {
-    const trimmed = val?.trim();
-    return trimmed && trimmed !== 'MY_GEMINI_API_KEY' ? trimmed : undefined;
-  };
-  const existing = normalize(process.env.GEMINI_API_KEY);
+  const savedLocal = normalizeApiKey(readLocalSecrets().geminiApiKey);
+  if (savedLocal) return savedLocal;
+  const existing = normalizeApiKey(process.env.GEMINI_API_KEY);
   if (existing) return existing;
   dotenv.config({ path: ENV_PATHS, override: true });
-  return normalize(process.env.GEMINI_API_KEY);
+  return normalizeApiKey(process.env.GEMINI_API_KEY);
 }
 
 let cachedAiKey: string | undefined;
@@ -1001,6 +1008,54 @@ async function startServer() {
       profilePath: profileStore.profilePath,
       profile: profileStore.loadProfile(),
     });
+  });
+
+  app.get('/api/config/api-key', (_req, res) => {
+    const envKey = normalizeApiKey(process.env.GEMINI_API_KEY);
+    res.json({ ok: true, ...getApiKeyStatus(envKey) });
+  });
+
+  app.post('/api/config/api-key', (req, res) => {
+    const { apiKey } = (req.body ?? {}) as { apiKey?: unknown };
+    if (typeof apiKey !== 'string') {
+      res.status(400).json({ ok: false, error: 'apiKey string is required.' });
+      return;
+    }
+    try {
+      const status = writeLocalApiKey(apiKey);
+      cachedAiKey = undefined;
+      cachedAi = null;
+      cachedLiveAi = null;
+      res.json({ ok: true, ...status });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Invalid API key.',
+      });
+    }
+  });
+
+  app.delete('/api/config/api-key', (_req, res) => {
+    clearLocalApiKey();
+    cachedAiKey = undefined;
+    cachedAi = null;
+    cachedLiveAi = null;
+    const envKey = normalizeApiKey(process.env.GEMINI_API_KEY);
+    res.json({ ok: true, ...getApiKeyStatus(envKey) });
+  });
+
+  app.get('/api/system/stats', async (_req, res) => {
+    const stats = await collectSystemStats();
+    res.json({ ok: true, ...stats });
+  });
+
+  app.post('/api/system/volume', async (req, res) => {
+    const { level, muted } = (req.body ?? {}) as { level?: unknown; muted?: unknown };
+    const result = await setMacSystemVolume({
+      level: typeof level === 'number' ? level : undefined,
+      muted: typeof muted === 'boolean' ? muted : undefined,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
   });
 
   app.get('/api/macos/config', (_req, res) => {

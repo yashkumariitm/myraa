@@ -20,7 +20,9 @@ import { ShopperHud } from './components/ShopperHud';
 import { TelemetryHud } from './components/TelemetryHud';
 import { VoiceVisualizerCanvas } from './components/VoiceVisualizerCanvas';
 import { ActionOverlay } from './components/ActionOverlay';
-import { CompanionDrawer, type MayraMode } from './components/CompanionDrawer';
+import { ApiKeyGate } from './components/ApiKeyGate';
+import { CompanionDrawer, type ApiKeyInfo, type MayraMode } from './components/CompanionDrawer';
+import { SystemStatsBar } from './components/SystemStatsBar';
 import { WorkspaceDrawer } from './components/WorkspaceDrawer';
 import { ApprovalGateModal } from './components/ApprovalGateModal';
 import { PdfSummaryModal } from './components/PdfSummaryModal';
@@ -80,8 +82,35 @@ export default function App() {
   });
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [activeMode, setActiveMode] = useState<MayraMode>('normal');
+  const [apiKeyChecked, setApiKeyChecked] = useState(false);
+  const [apiKeyInfo, setApiKeyInfo] = useState<ApiKeyInfo>({
+    configured: false,
+    source: 'none',
+    masked: null,
+  });
   const calibrationCheckedRef = useRef(false);
   const noticeTimeoutRef = useRef<number | null>(null);
+
+  // Check Gemini API key on boot (first-launch gate if missing)
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/config/api-key');
+        const data = (await res.json()) as Partial<ApiKeyInfo> & { ok?: boolean };
+        if (data?.ok) {
+          setApiKeyInfo({
+            configured: Boolean(data.configured),
+            source: data.source || 'none',
+            masked: data.masked ?? null,
+          });
+        }
+      } catch {
+        // Keep gate visible if backend check fails cleanly
+      } finally {
+        setApiKeyChecked(true);
+      }
+    })();
+  }, []);
 
   const persistCalibrated = useCallback(async (value: boolean) => {
     setCalibrated(value);
@@ -291,6 +320,10 @@ export default function App() {
           Myraa
         </h1>
 
+        <div className="hidden md:flex">
+          <SystemStatsBar />
+        </div>
+
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -302,6 +335,11 @@ export default function App() {
           <span className="text-xs font-medium whitespace-nowrap">Settings</span>
         </button>
       </header>
+
+      {/* Compact system telemetry strip for narrower windows */}
+      <div className="relative z-10 px-4 pt-1 md:hidden">
+        <SystemStatsBar />
+      </div>
 
       {/* Hidden-trigger FocusGuardHud keeps 10s warning countdown & YT Gate review card active */}
       <FocusGuardHud
@@ -474,6 +512,7 @@ export default function App() {
         isCalibrating={isCalibrating}
         isLive={isLive}
         workspaceLabel={workspaceSnapshot.folderName || undefined}
+        apiKeyInfo={apiKeyInfo}
         recentActions={snapshot.recentActions}
         onSelectVoice={handleSelectVoice}
         onSelectConversationMode={handleSelectConversationMode}
@@ -488,8 +527,18 @@ export default function App() {
           })
         }
         onRecalibrate={() => void runCalibrationVoice()}
+        onApiKeyChange={setApiKeyInfo}
         onClose={() => setDrawerOpen(false)}
       />
+
+      {/* First-Launch API Key Gate (shown only when no Gemini API key is configured) */}
+      {apiKeyChecked && !apiKeyInfo.configured && (
+        <ApiKeyGate
+          onConfigured={(info) => {
+            setApiKeyInfo(info);
+          }}
+        />
+      )}
 
       {/* Live Step-by-Step Telemetry HUD + window.avatarAPI & Esc Cancel Hook */}
       <TelemetryHud
