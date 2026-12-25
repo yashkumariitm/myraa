@@ -16,6 +16,11 @@
           "name": "binaries/mayra-backend",
           "sidecar": true,
           "args": true
+        },
+        {
+          "name": "binaries/mayra-node",
+          "sidecar": true,
+          "args": true
         }
       ]
     },
@@ -24,6 +29,11 @@
       "allow": [
         {
           "name": "binaries/mayra-backend",
+          "sidecar": true,
+          "args": true
+        },
+        {
+          "name": "binaries/mayra-node",
           "sidecar": true,
           "args": true
         }

@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "sidecar:dev": "bash scripts/dev_sidecar_fallback.sh serve --host 127.0.0.1 --port 8766",
     "sidecar:build": "bash build_sidecar.sh",
+    "server:build": "bash build_server.sh",
     "tauri:dev": "npx @tauri-apps/cli dev",
     "tauri:build": "npx @tauri-apps/cli build"
   },

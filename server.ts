@@ -73,17 +73,20 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
-const MACOS_LAUNCHER_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_launcher.py');
-const MACOS_BACKEND_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_backend.py');
-const MACOS_UI_AGENT_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_ui_agent.py');
-const MACOS_MEDIA_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_media.py');
-const MACOS_MEMORY_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_memory.py');
-const SCREEN_STREAM_SCRIPT = path.resolve(__dirname, 'scripts', 'screen_stream.py');
-const MACOS_SHOPPER_SCRIPT = path.resolve(__dirname, 'scripts', 'macos_shopper.py');
-const IMAGE_GEN_SCRIPT = path.resolve(__dirname, 'scripts', 'image_gen.py');
-const CODE_EDITOR_SCRIPT = path.resolve(__dirname, 'scripts', 'code_editor.py');
-const FOCUS_GUARD_SCRIPT = path.resolve(__dirname, 'scripts', 'focus_guard.py');
-const TTS_PROFILES_SCRIPT = path.resolve(__dirname, 'scripts', 'tts_profiles.py');
+const SCRIPTS_DIR = process.env.MYRAA_SCRIPTS_DIR
+  ? path.resolve(process.env.MYRAA_SCRIPTS_DIR)
+  : path.resolve(__dirname, 'scripts');
+const MACOS_LAUNCHER_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_launcher.py');
+const MACOS_BACKEND_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_backend.py');
+const MACOS_UI_AGENT_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_ui_agent.py');
+const MACOS_MEDIA_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_media.py');
+const MACOS_MEMORY_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_memory.py');
+const SCREEN_STREAM_SCRIPT = path.resolve(SCRIPTS_DIR, 'screen_stream.py');
+const MACOS_SHOPPER_SCRIPT = path.resolve(SCRIPTS_DIR, 'macos_shopper.py');
+const IMAGE_GEN_SCRIPT = path.resolve(SCRIPTS_DIR, 'image_gen.py');
+const CODE_EDITOR_SCRIPT = path.resolve(SCRIPTS_DIR, 'code_editor.py');
+const FOCUS_GUARD_SCRIPT = path.resolve(SCRIPTS_DIR, 'focus_guard.py');
+const TTS_PROFILES_SCRIPT = path.resolve(SCRIPTS_DIR, 'tts_profiles.py');
 const MAYRA_CONFIG_PATH = path.join(os.homedir(), '.mayra', 'config.json');
 
 interface TtsProfilePreset {
@@ -137,12 +140,17 @@ function writeMayraConfig(patch: Record<string, unknown>): Record<string, unknow
   fs.renameSync(tmp, MAYRA_CONFIG_PATH);
   return merged;
 }
-const SCANNER_OVERLAY_BIN = path.resolve(__dirname, 'scripts', 'bin', 'myraa_scanner_overlay');
+const SCANNER_OVERLAY_BIN = path.resolve(SCRIPTS_DIR, 'bin', 'myraa_scanner_overlay');
 const ARRANGE_WS_PORT = Number(process.env.ARRANGE_WS_PORT || 8765);
-const VENV_PYTHON = path.resolve(__dirname, '.venv', 'bin', 'python3');
-const ENV_PATHS = [path.resolve(__dirname, '.env.local'), path.resolve(__dirname, '.env')];
+const ENV_ROOT = process.env.MYRAA_ENV_DIR
+  ? path.resolve(process.env.MYRAA_ENV_DIR)
+  : __dirname;
+const VENV_PYTHON = path.resolve(ENV_ROOT, '.venv', 'bin', 'python3');
+const ENV_PATHS = [path.resolve(ENV_ROOT, '.env.local'), path.resolve(ENV_ROOT, '.env')];
 
 function resolvePythonBin(): string {
+  const override = process.env.MAYRA_PYTHON_BIN?.trim();
+  if (override && fs.existsSync(override)) return override;
   return fs.existsSync(VENV_PYTHON) ? VENV_PYTHON : 'python3';
 }
 
@@ -3409,7 +3417,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = process.env.MYRAA_DIST_DIR
+      ? path.resolve(process.env.MYRAA_DIST_DIR)
+      : path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

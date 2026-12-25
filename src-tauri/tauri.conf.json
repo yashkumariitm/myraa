@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:3001",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && bash build_server.sh",
     "frontendDist": "../dist"
   },
   "app": {
@@ -31,7 +31,8 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],
-    "externalBin": ["binaries/mayra-backend"],
+    "externalBin": ["binaries/mayra-backend", "binaries/mayra-node"],
+    "resources": ["resources/**/*"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

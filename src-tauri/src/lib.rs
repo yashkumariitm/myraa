@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,7 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
 const SIDECAR_PORT: &str = "8766";
+const NODE_PORT: &str = "3001";
 const SIDECAR_HOST: &str = "127.0.0.1";
 
 enum ActiveChild {
@@ -20,9 +22,39 @@ enum ActiveChild {
 #[derive(Default)]
 struct SidecarState {
     child: Option<ActiveChild>,
+    node_child: Option<ActiveChild>,
     mode: String,
+    node_mode: String,
     port: String,
     last_error: Option<String>,
+}
+
+fn port_is_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+fn resolve_server_bundle(app: &AppHandle) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let mut roots = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        roots.push(res_dir.join("resources"));
+        roots.push(res_dir);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            if let Some(contents) = macos_dir.parent() {
+                roots.push(contents.join("Resources/resources"));
+                roots.push(contents.join("Resources"));
+            }
+        }
+    }
+    for root in roots {
+        let server_cjs = root.join("server.cjs");
+        if server_cjs.exists() {
+            return Some((server_cjs, root.join("scripts"), root.join("dist")));
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -62,7 +94,7 @@ fn send_graceful_shutdown_http(port: &str) {
 }
 
 fn stop_sidecar(shared: &SharedSidecar) {
-    let (child, port) = {
+    let (py_child, node_child, port) = {
         let Ok(mut state) = shared.0.lock() else {
             return;
         };
@@ -72,17 +104,28 @@ fn stop_sidecar(shared: &SharedSidecar) {
             state.port.clone()
         };
         state.mode = "stopped".to_string();
-        (state.child.take(), port)
+        state.node_mode = "stopped".to_string();
+        (state.child.take(), state.node_child.take(), port)
     };
 
-    if child.is_none() {
-        return;
+    if py_child.is_some() {
+        send_graceful_shutdown_http(&port);
+        std::thread::sleep(Duration::from_millis(200));
     }
 
-    send_graceful_shutdown_http(&port);
-    std::thread::sleep(Duration::from_millis(200));
+    if let Some(active) = py_child {
+        match active {
+            ActiveChild::Sidecar(c) => {
+                let _ = c.kill();
+            }
+            ActiveChild::Fallback(mut c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
 
-    if let Some(active) = child {
+    if let Some(active) = node_child {
         match active {
             ActiveChild::Sidecar(c) => {
                 let _ = c.kill();
@@ -95,8 +138,66 @@ fn stop_sidecar(shared: &SharedSidecar) {
     }
 }
 
+fn start_node_bridge(app: &AppHandle, shared: &SharedSidecar) {
+    // Respect an already-running external `npm run dev` on port 3001
+    if port_is_listening(3001) {
+        if let Ok(mut state) = shared.0.lock() {
+            state.node_mode = "external-server".to_string();
+        }
+        return;
+    }
+
+    let Some((server_cjs, scripts_dir, dist_dir)) = resolve_server_bundle(app) else {
+        if let Ok(mut state) = shared.0.lock() {
+            state.node_mode = "bundle-missing".to_string();
+        }
+        return;
+    };
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let env_dir = format!("{}/.mayra", home);
+
+    if let Ok(cmd) = app.shell().sidecar("mayra-node") {
+        let spawn_res = cmd
+            .args([server_cjs.to_string_lossy().to_string()])
+            .env("NODE_ENV", "production")
+            .env("PORT", NODE_PORT)
+            .env("MYRAA_SCRIPTS_DIR", scripts_dir.to_string_lossy().to_string())
+            .env("MYRAA_DIST_DIR", dist_dir.to_string_lossy().to_string())
+            .env("MYRAA_ENV_DIR", &env_dir)
+            .env("MYRAA_WORKSPACE_DIR", &home)
+            .spawn();
+        match spawn_res {
+            Ok((_rx, child)) => {
+                if let Ok(mut state) = shared.0.lock() {
+                    state.node_child = Some(ActiveChild::Sidecar(child));
+                    state.node_mode = "bundled-node".to_string();
+                }
+            }
+            Err(err) => {
+                if let Ok(mut state) = shared.0.lock() {
+                    state.node_mode = "error".to_string();
+                    state.last_error = Some(format!("Bundled Node bridge failed: {}", err));
+                }
+            }
+        }
+    }
+}
+
 fn start_sidecar(app: &AppHandle, shared: &SharedSidecar) {
     stop_sidecar(shared);
+
+    // 0. Start standalone bundled Node bridge (server.cjs on 127.0.0.1:3001)
+    start_node_bridge(app, shared);
+
+    // Respect an already-running external Python sidecar on port 8766
+    if port_is_listening(8766) {
+        if let Ok(mut state) = shared.0.lock() {
+            state.mode = "external-sidecar".to_string();
+            state.port = SIDECAR_PORT.to_string();
+        }
+        return;
+    }
 
     // 1. Try bundled Tauri externalBin (`binaries/mayra-backend-aarch64-apple-darwin`)
     if let Ok(cmd) = app.shell().sidecar("mayra-backend") {
@@ -274,7 +375,9 @@ fn restart_sidecar(app: AppHandle, shared: tauri::State<'_, SharedSidecar>) -> S
 pub fn run() {
     let shared_sidecar = SharedSidecar(Arc::new(Mutex::new(SidecarState {
         child: None,
+        node_child: None,
         mode: "initializing".to_string(),
+        node_mode: "initializing".to_string(),
         port: SIDECAR_PORT.to_string(),
         last_error: None,
     })));
@@ -305,7 +408,7 @@ pub fn run() {
                 None::<&str>,
             )?;
             let restart_item =
-                MenuItem::with_id(app, "restart_sidecar", "Restart Sidecar", true, None::<&str>)?;
+                MenuItem::with_id(app, "restart_sidecar", "Restart Backend", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Myraa", true, None::<&str>)?;
             let menu = Menu::with_items(
