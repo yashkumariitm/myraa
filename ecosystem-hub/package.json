@@ -1,0 +1,13 @@
+{
+  "name": "myraa-ecosystem-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node hub.mjs",
+    "test": "node --test hub.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

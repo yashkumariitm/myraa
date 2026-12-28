@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #06070b;
+    color: #f4f6fb;
+    font-family: var(--font-sans);
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@keyframes myraa-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.62;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.92;
+  }
+}
+
+@keyframes myraa-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes myraa-ripple {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes myraa-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes myraa-galaxy-spin {
+  from {
+    transform: rotate(0deg) scale(1);
+  }
+  to {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes myraa-calibration-pulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.09);
+    opacity: 0.96;
+  }
+}
+
+@keyframes myraa-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-myraa-breathe {
+  animation: myraa-breathe 5.2s ease-in-out infinite;
+}
+
+.animate-myraa-orbit {
+  animation: myraa-orbit 2.2s linear infinite;
+}
+
+.animate-myraa-ripple {
+  animation: myraa-ripple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-myraa-enter {
+  animation: myraa-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-myraa-galaxy-spin {
+  animation: myraa-galaxy-spin 28s linear infinite;
+}
+
+.animate-myraa-galaxy-spin-slow {
+  animation: myraa-galaxy-spin 48s linear infinite;
+}
+
+.animate-myraa-calibration-pulse {
+  animation: myraa-calibration-pulse 4.4s ease-in-out infinite;
+}
+
+.myraa-eq-bar-1 {
+  animation: myraa-eq-bar 0.72s ease-in-out infinite;
+}
+.myraa-eq-bar-2 {
+  animation: myraa-eq-bar 0.58s ease-in-out 0.12s infinite;
+}
+.myraa-eq-bar-3 {
+  animation: myraa-eq-bar 0.66s ease-in-out 0.24s infinite;
+}
+.myraa-eq-bar-4 {
+  animation: myraa-eq-bar 0.54s ease-in-out 0.08s infinite;
+}
+.myraa-eq-bar-5 {
+  animation: myraa-eq-bar 0.76s ease-in-out 0.18s infinite;
+}
+
+.glass-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.072) 0%,
+    rgba(255, 255, 255, 0.032) 100%
+  );
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-myraa-breathe,
+  .animate-myraa-orbit,
+  .animate-myraa-ripple,
+  .animate-myraa-galaxy-spin,
+  .animate-myraa-galaxy-spin-slow,
+  .animate-myraa-calibration-pulse,
+  .myraa-eq-bar-1,
+  .myraa-eq-bar-2,
+  .myraa-eq-bar-3,
+  .myraa-eq-bar-4,
+  .myraa-eq-bar-5 {
+    animation: none !important;
+  }
+}
