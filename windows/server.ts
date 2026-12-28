@@ -458,6 +458,27 @@ async function startServer() {
   profileStore.loadProfile();
   void memory.getStatus().catch(() => {});
 
+  app.post('/api/macos/memory/session', async (req, res) => {
+    const { userId, accessToken } = (req.body ?? {}) as {
+      userId?: unknown;
+      accessToken?: unknown;
+    };
+    try {
+      if (typeof userId !== 'string' || !userId.trim() || typeof accessToken !== 'string' || !accessToken.trim()) {
+        memory.clearActiveUser();
+        res.json({ ok: true, scopedToUser: false, userId: null, pulledFacts: 0 });
+        return;
+      }
+      const result = await memory.setActiveUser({
+        userId: userId.trim(),
+        accessToken: accessToken.trim(),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid memory session.' });
+    }
+  });
+
   app.get('/api/macos/memory/status', async (_req, res) => {
     try {
       res.json(await memory.getStatus());

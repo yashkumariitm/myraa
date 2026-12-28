@@ -295,7 +295,8 @@ private fun MyraaAndroidApp(
                 }
                 scope.launch {
                     statusLog = "Routing via Groq (${GroqClient.DEFAULT_MODEL})..."
-                    val plan = GroqClient.routeCommand(groqKey, input)
+                    val userFacts = if (supaSignedIn) supabase.fetchMemoryFacts() else emptyList()
+                    val plan = GroqClient.routeCommand(groqKey, input, memoryContext = userFacts)
                     if (plan.has("error")) {
                         statusLog = plan.getString("error")
                         return@launch

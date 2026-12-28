@@ -23,15 +23,25 @@ object GroqClient {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    suspend fun routeCommand(apiKey: String, userText: String, model: String = DEFAULT_MODEL): JSONObject {
+    suspend fun routeCommand(
+        apiKey: String,
+        userText: String,
+        model: String = DEFAULT_MODEL,
+        memoryContext: List<String> = emptyList()
+    ): JSONObject {
         return withContext(Dispatchers.IO) {
+            val memoryBlock = if (memoryContext.isNotEmpty()) {
+                "\nPersonal memory for this signed-in user:\n" + memoryContext.joinToString("\n")
+            } else {
+                ""
+            }
             val system = """
                 You are Myraa's cross-device intent router for Android, Mac, and Windows.
                 Return strict JSON ONLY with shape:
                 {"target":"android|mac|windows","tool":"<tool>","params":{...},"needsConfirm":true|false,"reply":"short Hinglish confirmation"}
                 Android tools: dial_call, answer_call, end_call, send_sms, open_app, tap_text, type_text, scroll, global_action, flashlight, volume, media, alarm.
                 Mac/Windows tools: open_target, close_app, web_search, play_song, organize_folder, type_text_anywhere.
-                Always set needsConfirm=true for dial_call, send_sms, delete, or payment.
+                Always set needsConfirm=true for dial_call, send_sms, delete, or payment.$memoryBlock
             """.trimIndent()
 
             val body = JSONObject().apply {

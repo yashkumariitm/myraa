@@ -198,4 +198,25 @@ class SupabaseClient(
                 false to (e.message ?: "Memory sync error.")
             }
         }
+
+    /** Fetches ONLY the signed-in user's private memory facts (enforced by Supabase RLS). */
+    suspend fun fetchMemoryFacts(limit: Int = 12): List<String> = withContext(Dispatchers.IO) {
+        val uid = userId() ?: return@withContext emptyList()
+        val req = baseReq("$baseUrl/rest/v1/memory_facts?user_id=eq.$uid&select=fact_key,fact&order=updated_at.desc&limit=$limit")
+            .get()
+            .build()
+        try {
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext emptyList()
+                val arr = JSONArray(res.body?.string().orEmpty())
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i)
+                    val fact = o?.optString("fact").orEmpty().trim()
+                    if (fact.isNotEmpty()) "- $fact" else null
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 }

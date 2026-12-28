@@ -73,8 +73,15 @@ def now_iso() -> str:
     return dt.datetime.now(tz=dt.timezone.utc).isoformat()
 
 
-def default_memory_dir() -> Path:
-    return Path.home() / ".mayra" / "memory"
+def default_memory_dir(user_id: str | None = None) -> Path:
+    base = Path.home() / ".mayra" / "memory"
+    if user_id:
+        clean = str(user_id).strip().lower()
+        if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", clean):
+            return base / "users" / clean
+        if clean == "guest":
+            return base / "users" / "guest"
+    return base
 
 
 def scrub_secrets(text: str) -> tuple[str, bool]:
@@ -601,7 +608,9 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": f"Invalid JSON: {exc}"}))
         return 1
 
-    store = LocalMemoryStore()
+    raw_uid = payload.get("user_id")
+    user_id = str(raw_uid).strip() if isinstance(raw_uid, str) and raw_uid.strip() else None
+    store = LocalMemoryStore(memory_dir=default_memory_dir(user_id))
     if args.action == "status":
         res = store.get_status()
     elif args.action == "append-turn":

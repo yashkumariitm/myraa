@@ -446,7 +446,15 @@ export function CompanionDrawer({
         if (res.ok && res.session) {
           setSupaSession(res.session);
           setSupaPassword('');
-          setSupaMsg(`Signed in as ${res.session.user.email || res.session.user.id}`);
+          setSupaMsg(`Signed in as ${res.session.user.email || res.session.user.id} — private memory synced`);
+          void fetch('/api/macos/memory/session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: res.session.user.id,
+              accessToken: res.session.access_token,
+            }),
+          }).then(() => loadMemoryStatus()).catch(() => {});
           void supabaseSettingsClient.upsertUserSettings({
             calibrated,
             active_mode: modeState.active_mode,
@@ -458,7 +466,17 @@ export function CompanionDrawer({
       } else {
         const res = await supabaseSettingsClient.signUp(supaEmail, supaPassword);
         if (res.ok) {
-          if (res.session) setSupaSession(res.session);
+          if (res.session) {
+            setSupaSession(res.session);
+            void fetch('/api/macos/memory/session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                userId: res.session.user.id,
+                accessToken: res.session.access_token,
+              }),
+            }).then(() => loadMemoryStatus()).catch(() => {});
+          }
           setSupaPassword('');
           setSupaMsg(res.message || 'Account created and signed in.');
         } else {
@@ -473,8 +491,14 @@ export function CompanionDrawer({
   const handleSupabaseSignOut = async () => {
     setSupaBusy(true);
     await supabaseSettingsClient.signOut();
+    await fetch('/api/macos/memory/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: null, accessToken: null }),
+    }).catch(() => {});
     setSupaSession(null);
-    setSupaMsg('Signed out — local cache fallback active.');
+    void loadMemoryStatus();
+    setSupaMsg('Signed out — switched back to isolated guest memory.');
     setSupaBusy(false);
   };
 
