@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,8 @@ import com.myraa.android.control.MyraaAccessibilityService
 import com.myraa.android.ecosystem.EcosystemClient
 import com.myraa.android.service.MyraaAssistantService
 import com.myraa.android.sms.SmsHelper
+import com.myraa.android.voice.MyraaVoiceController
+import com.myraa.android.voice.VoiceUiState
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -149,7 +152,11 @@ private fun MyraaAndroidApp(
     var alwaysOn by remember { mutableStateOf(initialAlwaysOn) }
     var callStatus by remember { mutableStateOf("Call: IDLE") }
     var commandText by remember { mutableStateOf("") }
-    var statusLog by remember { mutableStateOf("Ready — 24/7 service keeps Myraa active even when screen is locked.") }
+    var lastUserText by remember { mutableStateOf("") }
+    var lastMyraaReply by remember { mutableStateOf("Tap the glowing orb to talk to me!") }
+    var voiceState by remember { mutableStateOf(VoiceUiState.IDLE) }
+    var autoListen by remember { mutableStateOf(true) }
+    var statusLog by remember { mutableStateOf("Ready — Tap the orb and speak in Hindi or English.") }
     var showSettings by remember { mutableStateOf(false) }
 
     var hubUrl by remember { mutableStateOf(initialHubUrl) }
@@ -177,6 +184,94 @@ private fun MyraaAndroidApp(
     }
     val activeEcosystem: () -> EcosystemClient = { MyraaAssistantService.sharedEcosystem ?: fallbackEcosystem }
 
+    val runActionRef = remember { arrayOf<((String, Boolean) -> Unit)?>(null) }
+    val voiceController = remember {
+        MyraaVoiceController(
+            context = context,
+            onStateChange = { voiceState = it },
+            onTranscript = { text, isFinal ->
+                lastUserText = text
+                if (isFinal) {
+                    commandText = text
+                    runActionRef[0]?.invoke(text, true)
+                }
+            },
+            onError = { err -> statusLog = err }
+        )
+    }
+
+    val runVoiceOrText: (String, Boolean) -> Unit = { inputRaw, fromVoice ->
+        val input = inputRaw.trim()
+        if (input.isNotEmpty()) {
+            if (groqKey.isBlank()) {
+                val msg = "Pehle Settings me apni Groq API key daalo, phir main baat kar paungi."
+                lastMyraaReply = msg
+                statusLog = msg
+                voiceController.speak(msg)
+            } else {
+                scope.launch {
+                    voiceState = VoiceUiState.THINKING
+                    statusLog = "Thinking via Groq (${GroqClient.DEFAULT_MODEL})..."
+                    val userFacts = if (supaSignedIn) supabase.fetchMemoryFacts() else emptyList()
+                    val plan = GroqClient.routeCommand(groqKey, input, memoryContext = userFacts)
+                    if (plan.has("error")) {
+                        val err = plan.getString("error")
+                        statusLog = err
+                        lastMyraaReply = "Connection error aa gaya."
+                        voiceController.speak(lastMyraaReply)
+                        return@launch
+                    }
+                    val target = plan.optString("target", "self")
+                    val tool = plan.optString("tool", "chat")
+                    val params = plan.optJSONObject("params") ?: JSONObject()
+                    val needsConfirm = plan.optBoolean("needsConfirm", false)
+                    val reply = plan.optString("reply", "Ho gaya.")
+
+                    var spokenReply = reply
+                    if (needsConfirm) {
+                        spokenReply = "Confirm karo: kya main $tool karoon $target par? $reply"
+                        statusLog = "Confirmation required: $tool on $target"
+                    } else if (target == "android" && tool != "chat") {
+                        val ax = MyraaAccessibilityService.instance
+                        val resMsg = when (tool) {
+                            "open_app" -> ax?.openAppByName(params.optString("app"))?.second ?: "Accessibility ON karo app kholne ke liye."
+                            "flashlight" -> DeviceControlManager.setFlashlight(context, params.optBoolean("enabled", true)).second
+                            "volume" -> DeviceControlManager.setVolumePercent(context, params.optInt("percent", 50)).second
+                            "media" -> DeviceControlManager.mediaAction(context, params.optString("action", "toggle")).second
+                            "alarm" -> DeviceControlManager.setAlarm(context, params.optInt("hour", 7), params.optInt("minute", 0), params.optString("label", "Myraa Alarm")).second
+                            "answer_call" -> CallManager.answerRingingCall(context).second
+                            "end_call" -> CallManager.endCurrentCall(context).second
+                            "tap_text" -> ax?.tapByText(params.optString("text"))?.second ?: "Accessibility ON karo."
+                            "type_text" -> ax?.typeIntoFocused(params.optString("text"))?.second ?: "Accessibility ON karo."
+                            "scroll" -> ax?.scroll(params.optString("direction", "down"))?.second ?: "Accessibility ON karo."
+                            "global_action" -> ax?.performGlobal(params.optString("action", "home"))?.second ?: "Accessibility ON karo."
+                            "send_sms" -> SmsHelper.sendSms(context, params.optString("to"), params.optString("message")).second
+                            else -> reply
+                        }
+                        statusLog = resMsg
+                    } else if (target == "mac" || target == "windows") {
+                        activeEcosystem().sendCommand(target, tool, params, confirmed = false)
+                        statusLog = "Sent to $target: $tool"
+                    } else {
+                        statusLog = "Myraa replied"
+                    }
+
+                    lastMyraaReply = spokenReply
+                    voiceController.speak(spokenReply) {
+                        if (fromVoice && autoListen && !needsConfirm) {
+                            voiceController.startListening()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    runActionRef[0] = runVoiceOrText
+
+    DisposableEffect(Unit) {
+        onDispose { voiceController.release() }
+    }
+
     LaunchedEffect(Unit) {
         MyraaAssistantService.onStatusListener = { running, connected, status ->
             mainHandler.post {
@@ -190,6 +285,13 @@ private fun MyraaAndroidApp(
                 callStatus = "Call: $state ($caller)"
             }
         }
+        val greeting = if (groqKey.isBlank()) {
+            "Namaste! Main Myraa hoon. Pehle Settings me Groq API key daalo, phir hum baat karenge."
+        } else {
+            "Namaste! Main Myraa hoon. Baat karne ke liye orb par tap karo."
+        }
+        lastMyraaReply = greeting
+        mainHandler.postDelayed({ voiceController.speak(greeting) }, 650L)
     }
 
     val bg = Color(0xFF06070B)
@@ -238,25 +340,76 @@ private fun MyraaAndroidApp(
             Spacer(Modifier.height(8.dp))
         }
 
-        // Galaxy Orb
+        // Interactive Glowing Galaxy Orb (Tap to Speak / Stop)
+        val orbColors = when (voiceState) {
+            VoiceUiState.LISTENING -> listOf(Color(0xFF34D399), Color(0xFF0EA5E9), Color(0xFF0F172A))
+            VoiceUiState.THINKING -> listOf(Color(0xFFFBBF24), Color(0xFF8B5CF6), Color(0xFF0F172A))
+            VoiceUiState.SPEAKING -> listOf(Color(0xFFF472B6), Color(0xFF6366F1), Color(0xFF0F172A))
+            VoiceUiState.IDLE -> listOf(Color(0xFF5EEAD4), Color(0xFF6366F1), Color(0xFF111827))
+        }
+        val orbLabel = when (voiceState) {
+            VoiceUiState.LISTENING -> "LISTENING…"
+            VoiceUiState.THINKING -> "THINKING…"
+            VoiceUiState.SPEAKING -> "SPEAKING…"
+            VoiceUiState.IDLE -> "TAP TO TALK"
+        }
+
         Box(
             modifier = Modifier
-                .size(136.dp)
+                .size(164.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(Color(0xFF5EEAD4), Color(0xFF6366F1), Color(0xFF111827))
-                    )
-                ),
+                .background(Brush.radialGradient(orbColors))
+                .border(2.dp, Color(0x55FFFFFF), CircleShape)
+                .clickable {
+                    when (voiceState) {
+                        VoiceUiState.LISTENING -> voiceController.stopListening()
+                        VoiceUiState.SPEAKING -> voiceController.stopSpeaking()
+                        VoiceUiState.THINKING -> {}
+                        VoiceUiState.IDLE -> voiceController.startListening()
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             Text(
-                if (hubConnected) "LINKED" else "READY",
+                orbLabel,
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
         }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { autoListen = !autoListen }) {
+                Text(if (autoListen) "Auto-Listen: ON" else "Auto-Listen: OFF", fontSize = 11.sp)
+            }
+            if (voiceState == VoiceUiState.SPEAKING || voiceState == VoiceUiState.LISTENING) {
+                OutlinedButton(onClick = {
+                    voiceController.stopListening()
+                    voiceController.stopSpeaking()
+                }) {
+                    Text("Stop", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        if (lastUserText.isNotBlank()) {
+            Text("You: $lastUserText", color = Color(0xFFCBD5E1), fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+        }
+        Text(
+            "Myraa: $lastMyraaReply",
+            color = Color(0xFF5EEAD4),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0F1320))
+                .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                .padding(12.dp)
+        )
 
         Spacer(Modifier.height(10.dp))
         Text(
@@ -345,43 +498,8 @@ private fun MyraaAndroidApp(
         Button(
             modifier = Modifier.fillMaxWidth(),
             enabled = commandText.isNotBlank(),
-            onClick = {
-                val input = commandText.trim()
-                if (groqKey.isBlank()) {
-                    statusLog = "Add Groq API key in Settings first."
-                    return@Button
-                }
-                scope.launch {
-                    statusLog = "Routing via Groq (${GroqClient.DEFAULT_MODEL})..."
-                    val userFacts = if (supaSignedIn) supabase.fetchMemoryFacts() else emptyList()
-                    val plan = GroqClient.routeCommand(groqKey, input, memoryContext = userFacts)
-                    if (plan.has("error")) {
-                        statusLog = plan.getString("error")
-                        return@launch
-                    }
-                    val target = plan.optString("target", "android")
-                    val tool = plan.optString("tool")
-                    val params = plan.optJSONObject("params") ?: JSONObject()
-                    val needsConfirm = plan.optBoolean("needsConfirm", false)
-                    val reply = plan.optString("reply", "Done.")
-
-                    if (needsConfirm) {
-                        statusLog = "Confirm needed before $tool on $target: $reply"
-                    } else if (target == "android") {
-                        val ax = MyraaAccessibilityService.instance
-                        statusLog = when (tool) {
-                            "open_app" -> ax?.openAppByName(params.optString("app"))?.second ?: "Enable Accessibility"
-                            "flashlight" -> DeviceControlManager.setFlashlight(context, params.optBoolean("enabled", true)).second
-                            "send_sms" -> SmsHelper.sendSms(context, params.optString("to"), params.optString("message")).second
-                            else -> reply
-                        }
-                    } else {
-                        activeEcosystem().sendCommand(target, tool, params, confirmed = false)
-                        statusLog = "Sent to $target: $tool — $reply"
-                    }
-                }
-            }
-        ) { Text("Run Ecosystem Command") }
+            onClick = { runVoiceOrText(commandText, false) }
+        ) { Text("Send & Speak Reply") }
 
         Spacer(Modifier.height(10.dp))
         Text(statusLog, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
