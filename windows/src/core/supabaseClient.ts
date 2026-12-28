@@ -41,10 +41,13 @@ export const CALIBRATED_STORAGE_KEY = 'myraa_calibrated';
 
 type FetchLike = typeof fetch;
 
+export const DEFAULT_SUPABASE_URL = 'https://qhuaffmttanipqthkucu.supabase.co';
+export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tbYjewgER1OzSvq4iJl8Qg_U_HZjgtf';
+
 function readEnvConfig(): SupabaseConfig {
   const meta = (typeof import.meta !== 'undefined' ? (import.meta as { env?: Record<string, string | undefined> }).env : undefined) || {};
-  const url = String(meta.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const anonKey = String(meta.VITE_SUPABASE_ANON_KEY || '').trim();
+  const url = String(meta.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, '');
+  const anonKey = String(meta.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim();
   return { url, anonKey };
 }
 

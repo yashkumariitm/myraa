@@ -1,8 +1,14 @@
 package com.myraa.android
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,9 +33,11 @@ import androidx.compose.ui.unit.sp
 import com.myraa.android.ai.GroqClient
 import com.myraa.android.call.CallManager
 import com.myraa.android.call.MyraaInCallService
+import com.myraa.android.cloud.SupabaseClient
 import com.myraa.android.control.DeviceControlManager
 import com.myraa.android.control.MyraaAccessibilityService
 import com.myraa.android.ecosystem.EcosystemClient
+import com.myraa.android.service.MyraaAssistantService
 import com.myraa.android.sms.SmsHelper
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -43,35 +51,55 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        permLauncher.launch(
-            arrayOf(
-                Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.CALL_PHONE,
-                Manifest.permission.ANSWER_PHONE_CALLS,
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.READ_CONTACTS,
-                Manifest.permission.SEND_SMS,
-                Manifest.permission.RECEIVE_SMS,
-                Manifest.permission.CAMERA
-            )
+        val basePerms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.RECEIVE_SMS,
+            Manifest.permission.CAMERA
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            basePerms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permLauncher.launch(basePerms.toTypedArray())
 
         val prefs = getSharedPreferences("myraa_android", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("always_on", true)) {
+            MyraaAssistantService.start(this)
+        }
+
         setContent {
             MyraaAndroidApp(
                 context = this,
                 initialHubUrl = prefs.getString("hub_url", "ws://192.168.1.10:8790/ws") ?: "",
                 initialToken = prefs.getString("hub_token", "") ?: "",
                 initialGroqKey = prefs.getString("groq_key", "") ?: "",
-                onSavePrefs = { url, tok, groq ->
+                initialAlwaysOn = prefs.getBoolean("always_on", true),
+                onSavePrefs = { url, tok, groq, alwaysOn ->
                     prefs.edit()
                         .putString("hub_url", url)
                         .putString("hub_token", tok)
                         .putString("groq_key", groq)
+                        .putBoolean("always_on", alwaysOn)
                         .apply()
                 }
             )
         }
+    }
+}
+
+@SuppressLint("BatteryLife")
+private fun requestIgnoreBatteryOptimization(context: Context) {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        context.startActivity(intent)
     }
 }
 
@@ -81,28 +109,48 @@ private fun MyraaAndroidApp(
     initialHubUrl: String,
     initialToken: String,
     initialGroqKey: String,
-    onSavePrefs: (String, String, String) -> Unit
+    initialAlwaysOn: Boolean,
+    onSavePrefs: (String, String, String, Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var hubConnected by remember { mutableStateOf(false) }
-    var hubStatusText by remember { mutableStateOf("Ecosystem: Offline") }
+    var serviceRunning by remember { mutableStateOf(MyraaAssistantService.isRunning) }
+    var hubConnected by remember { mutableStateOf(MyraaAssistantService.hubConnected) }
+    var hubStatusText by remember { mutableStateOf(MyraaAssistantService.lastStatus) }
+    var alwaysOn by remember { mutableStateOf(initialAlwaysOn) }
     var callStatus by remember { mutableStateOf("Call: IDLE") }
     var commandText by remember { mutableStateOf("") }
-    var statusLog by remember { mutableStateOf("Ready — Phone, Mac & Windows linked via Hub.") }
+    var statusLog by remember { mutableStateOf("Ready — 24/7 service keeps Myraa active even when screen is locked.") }
     var showSettings by remember { mutableStateOf(false) }
 
     var hubUrl by remember { mutableStateOf(initialHubUrl) }
     var hubToken by remember { mutableStateOf(initialToken) }
     var groqKey by remember { mutableStateOf(initialGroqKey) }
 
-    val ecosystem = remember {
+    val supabase = remember { SupabaseClient(context) }
+    var supaEmail by remember { mutableStateOf(supabase.userEmail().orEmpty()) }
+    var supaPassword by remember { mutableStateOf("") }
+    var supaSignedIn by remember { mutableStateOf(supabase.isSignedIn()) }
+    var supaMsg by remember {
+        mutableStateOf(
+            if (supabase.isSignedIn()) "Signed in: ${supabase.userEmail() ?: supabase.userId()}"
+            else "Not signed in (RLS private cloud sync ready)"
+        )
+    }
+
+    val fallbackEcosystem = remember {
         EcosystemClient(context) { ok, summary ->
             hubConnected = ok
             hubStatusText = if (ok) "Online: $summary" else "Offline: $summary"
         }
     }
+    val activeEcosystem: () -> EcosystemClient = { MyraaAssistantService.sharedEcosystem ?: fallbackEcosystem }
 
     LaunchedEffect(Unit) {
+        MyraaAssistantService.onStatusListener = { running, connected, status ->
+            serviceRunning = running
+            hubConnected = connected
+            hubStatusText = status
+        }
         MyraaInCallService.onCallEvent = { state, caller ->
             callStatus = "Call: $state ($caller)"
         }
@@ -153,6 +201,12 @@ private fun MyraaAndroidApp(
         }
 
         Spacer(Modifier.height(10.dp))
+        Text(
+            if (serviceRunning) "24/7 Background: ACTIVE (Lock-Screen Ready)" else "24/7 Background: OFF",
+            color = if (serviceRunning) Color(0xFF34D399) else Color(0xFFF87171),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
         Text(hubStatusText, color = if (hubConnected) Color(0xFF5EEAD4) else Color(0xFF94A3B8), fontSize = 12.sp)
         Text(callStatus, color = Color(0xFFFDE68A), fontSize = 12.sp)
 
@@ -205,14 +259,14 @@ private fun MyraaAndroidApp(
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        ecosystem.sendCommand("mac", "open_target", JSONObject().put("target", "VS Code"))
+                        activeEcosystem().sendCommand("mac", "open_target", JSONObject().put("target", "VS Code"))
                         statusLog = "Sent to Mac: Open VS Code"
                     }
                 ) { Text("Mac: VS Code", fontSize = 12.sp) }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        ecosystem.sendCommand("windows", "open_target", JSONObject().put("target", "chrome"))
+                        activeEcosystem().sendCommand("windows", "open_target", JSONObject().put("target", "chrome"))
                         statusLog = "Sent to PC: Open Chrome"
                     }
                 ) { Text("PC: Chrome", fontSize = 12.sp) }
@@ -263,7 +317,7 @@ private fun MyraaAndroidApp(
                             else -> reply
                         }
                     } else {
-                        ecosystem.sendCommand(target, tool, params, confirmed = false)
+                        activeEcosystem().sendCommand(target, tool, params, confirmed = false)
                         statusLog = "Sent to $target: $tool — $reply"
                     }
                 }
@@ -309,15 +363,104 @@ private fun MyraaAndroidApp(
                     Button(
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            onSavePrefs(hubUrl.trim(), hubToken.trim(), groqKey.trim())
-                            ecosystem.connect(hubUrl.trim(), hubToken.trim())
-                            statusLog = "Saved & connecting to Ecosystem Hub..."
+                            alwaysOn = true
+                            onSavePrefs(hubUrl.trim(), hubToken.trim(), groqKey.trim(), true)
+                            MyraaAssistantService.start(context)
+                            statusLog = "Saved & started 24/7 Myraa Assistant service."
                         }
-                    ) { Text("Save & Connect") }
+                    ) { Text("Save & Start 24/7") }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            alwaysOn = false
+                            onSavePrefs(hubUrl.trim(), hubToken.trim(), groqKey.trim(), false)
+                            MyraaAssistantService.stop(context)
+                            statusLog = "24/7 service stopped."
+                        }
+                    ) { Text("Stop Service") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { requestIgnoreBatteryOptimization(context) }
+                    ) { Text("Allow Unrestricted", fontSize = 11.sp) }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
                         onClick = { DeviceControlManager.openAccessibilitySettings(context) }
-                    ) { Text("Accessibility") }
+                    ) { Text("Accessibility", fontSize = 11.sp) }
+                }
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
+                Text("Supabase Account (Private RLS Sync)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(supaMsg, color = if (supaSignedIn) Color(0xFF34D399) else Color(0xFF94A3B8), fontSize = 11.sp)
+                if (supaSignedIn) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    val (_, msg) = supabase.registerDevice(alwaysOn)
+                                    supaMsg = msg
+                                }
+                            }
+                        ) { Text("Sync Now", fontSize = 12.sp) }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    supabase.signOut()
+                                    supaSignedIn = false
+                                    supaMsg = "Signed out."
+                                }
+                            }
+                        ) { Text("Sign Out", fontSize = 12.sp) }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = supaEmail,
+                        onValueChange = { supaEmail = it },
+                        label = { Text("Email") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = supaPassword,
+                        onValueChange = { supaPassword = it },
+                        label = { Text("Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            enabled = supaEmail.isNotBlank() && supaPassword.length >= 6,
+                            onClick = {
+                                scope.launch {
+                                    val (ok, msg) = supabase.signIn(supaEmail, supaPassword)
+                                    supaSignedIn = ok
+                                    supaMsg = msg
+                                    if (ok) {
+                                        supaPassword = ""
+                                        supabase.registerDevice(alwaysOn)
+                                    }
+                                }
+                            }
+                        ) { Text("Sign In", fontSize = 12.sp) }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = supaEmail.isNotBlank() && supaPassword.length >= 6,
+                            onClick = {
+                                scope.launch {
+                                    val (ok, msg) = supabase.signUp(supaEmail, supaPassword)
+                                    supaSignedIn = supabase.isSignedIn()
+                                    supaMsg = msg
+                                    if (ok && supaSignedIn) {
+                                        supaPassword = ""
+                                        supabase.registerDevice(alwaysOn)
+                                    }
+                                }
+                            }
+                        ) { Text("Sign Up", fontSize = 12.sp) }
+                    }
                 }
             }
         }

@@ -1,13 +1,19 @@
 # Myraa — Android App
 
 Standalone Kotlin / Jetpack Compose Android project with:
+- **24/7 Background Personal Assistant** (`MyraaAssistantService.kt`, `BootReceiver.kt`) — persistent foreground service + `PARTIAL_WAKE_LOCK` + `START_STICKY` + reboot auto-start + WebSocket auto-reconnect so Myraa stays active when swiped away or screen is off / locked!
 - **Call Dialing, Receiving & End Call** (`CallManager.kt`, `MyraaInCallService.kt`)
 - **SMS / Texting** (`SmsHelper.kt`, `SmsReceiver.kt`) with confirmation guard
 - **Complete Mobile Control** (`MyraaAccessibilityService.kt`, `DeviceControlManager.kt`)
 - **Groq Intent Router** (`openai/gpt-oss-120b` via `GroqClient.kt`)
 - **Cross-Device Ecosystem Sync** (`EcosystemClient.kt` connecting to `../ecosystem-hub` so Android ↔ Mac ↔ Windows can command each other!)
 
-> **Honest Android OS limitation (in-call AI voice):** Standard non-root Android blocks apps from injecting synthetic audio directly into the cellular **call uplink microphone stream** during GSM calls. `MyraaInCallService` handles call state, caller announcement via TTS, speakerphone toggle, and hands-free voice answers cleanly — direct two-way AI-on-call requires speakerphone acoustic routing or a VoIP/SIP bridge (e.g. Twilio/LiveKit).
+> **Honest Android OS limits:**
+> 1. **Screen off / locked:** `MyraaAssistantService` keeps Ecosystem Hub WebSocket, incoming calls, SMS alerts, flashlight/alarm/volume/media, and TTS active 24/7.
+> 2. **Phone completely switched off:** No software can run while hardware power is off; `BootReceiver` restarts Myraa automatically on boot.
+> 3. **Lock-screen UI clicks:** Android blocks Accessibility UI clicks/typing behind a PIN/fingerprint lockscreen (non-UI actions keep working).
+> 4. **In-call cellular audio uplink:** Standard non-root Android blocks injecting synthetic AI audio directly into the cellular GSM uplink stream. `MyraaInCallService` handles caller TTS announcement + speakerphone toggle for hands-free mode.
+> 5. **OEM battery killers (Xiaomi/Samsung/OnePlus/Vivo):** Tap **Allow Unrestricted** inside Myraa Settings (and enable *Autostart* in phone settings) so Android Doze mode doesn't stop the service.
 
 ## Build APK
 

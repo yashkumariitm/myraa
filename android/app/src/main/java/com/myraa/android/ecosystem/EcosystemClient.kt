@@ -2,6 +2,8 @@ package com.myraa.android.ecosystem
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.myraa.android.call.CallManager
 import com.myraa.android.control.DeviceControlManager
 import com.myraa.android.control.MyraaAccessibilityService
@@ -28,10 +30,38 @@ class EcosystemClient(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
+    private var lastHubWsUrl: String = ""
+    private var lastToken: String = ""
+    private var manualDisconnect = false
+    private var reconnectDelayMs = 2000L
+
+    private val reconnectRunnable = Runnable {
+        if (!manualDisconnect && lastHubWsUrl.isNotEmpty() && lastToken.isNotEmpty()) {
+            connectInternal(lastHubWsUrl, lastToken, "${Build.MANUFACTURER} ${Build.MODEL}")
+        }
+    }
 
     fun connect(hubWsUrl: String, token: String, deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}") {
-        disconnect()
+        manualDisconnect = false
+        lastHubWsUrl = hubWsUrl.trim()
+        lastToken = token.trim()
+        reconnectDelayMs = 2000L
+        mainHandler.removeCallbacks(reconnectRunnable)
+        connectInternal(lastHubWsUrl, lastToken, deviceName)
+    }
+
+    private fun scheduleReconnect() {
+        if (manualDisconnect || lastHubWsUrl.isEmpty() || lastToken.isEmpty()) return
+        mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.postDelayed(reconnectRunnable, reconnectDelayMs)
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(30_000L)
+    }
+
+    private fun connectInternal(hubWsUrl: String, token: String, deviceName: String) {
+        socket?.close(1000, "Reconnect")
+        socket = null
         val caps = listOf(
             "dial_call", "answer_call", "end_call", "speakerphone",
             "send_sms", "open_app", "tap_text", "type_text", "scroll",
@@ -45,6 +75,7 @@ class EcosystemClient(
         val request = Request.Builder().url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                reconnectDelayMs = 2000L
                 onStatusChange(true, "Connected to Myraa Ecosystem Hub")
             }
 
@@ -54,15 +85,19 @@ class EcosystemClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 onStatusChange(false, t.message ?: "Hub connection failed")
+                scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 onStatusChange(false, "Disconnected ($reason)")
+                scheduleReconnect()
             }
         })
     }
 
     fun disconnect() {
+        manualDisconnect = true
+        mainHandler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "User disconnect")
         socket = null
     }
