@@ -1,5 +1,6 @@
 package com.myraa.android.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +8,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.myraa.android.MainActivity
 import com.myraa.android.call.MyraaInCallService
 import com.myraa.android.ecosystem.EcosystemClient
@@ -52,13 +57,17 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
         var onStatusListener: ((running: Boolean, connected: Boolean, status: String) -> Unit)? = null
 
         fun start(context: Context) {
-            val intent = Intent(context, MyraaAssistantService::class.java).apply {
-                action = ACTION_START
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, MyraaAssistantService::class.java).apply {
+                    action = ACTION_START
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Throwable) {
+                // Never crash the app if OS blocks background/FGS start
             }
         }
 
@@ -70,29 +79,45 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var ecosystem: EcosystemClient? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    private fun dispatchStatus() {
+        val r = isRunning
+        val c = hubConnected
+        val s = lastStatus
+        mainHandler.post { onStatusListener?.invoke(r, c, s) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         createNotificationChannel()
-        tts = TextToSpeech(this, this)
+        try {
+            tts = TextToSpeech(this, this)
+        } catch (_: Throwable) {
+            tts = null
+        }
 
         // Acquire partial wake lock so background commands execute with screen off / locked
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Myraa::AssistantWakeLock").apply {
-            setReferenceCounted(false)
-            acquire(24 * 60 * 60 * 1000L) // capped 24h lease refreshed on restart
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Myraa::AssistantWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(24 * 60 * 60 * 1000L) // capped 24h lease refreshed on restart
+            }
+        } catch (_: Throwable) {
+            wakeLock = null
         }
 
         ecosystem = EcosystemClient(applicationContext) { connected, summary ->
             hubConnected = connected
             lastStatus = if (connected) "Online: $summary" else "Reconnecting: $summary"
             updateNotification(lastStatus)
-            onStatusListener?.invoke(isRunning, hubConnected, lastStatus)
+            dispatchStatus()
         }
         sharedEcosystem = ecosystem
 
@@ -103,14 +128,14 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
             }
             lastStatus = "Call $state ($caller)"
             updateNotification(lastStatus)
-            onStatusListener?.invoke(isRunning, hubConnected, lastStatus)
+            dispatchStatus()
         }
 
         SmsReceiver.onSmsReceived = { sender, _ ->
             speak("Naya message aaya hai from $sender")
             lastStatus = "SMS from $sender"
             updateNotification(lastStatus)
-            onStatusListener?.invoke(isRunning, hubConnected, lastStatus)
+            dispatchStatus()
         }
     }
 
@@ -121,23 +146,49 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
         }
 
         val notification = buildNotification("Active 24/7 — Lock-screen ready")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            try {
-                startForeground(NOTIFICATION_ID, notification, fgType)
-            } catch (_: SecurityException) {
-                // Fallback if microphone permission hasn't been granted yet
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        if (!promoteToForegroundSafely(notification)) {
+            lastStatus = "Running (grant Microphone/Notifications for 24/7 FGS)"
+            dispatchStatus()
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         connectFromSavedPrefs()
         return START_STICKY
+    }
+
+    private fun promoteToForegroundSafely(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                var fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+                    fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
+                startForeground(NOTIFICATION_ID, notification, fgType)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: Throwable) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 
     private fun connectFromSavedPrefs() {
@@ -151,7 +202,7 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
             lastStatus = "Active 24/7 (Local mode — add Hub token in Settings)"
         }
         updateNotification(lastStatus)
-        onStatusListener?.invoke(isRunning, hubConnected, lastStatus)
+        dispatchStatus()
     }
 
     private fun speak(text: String) {
@@ -214,8 +265,12 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun updateNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, buildNotification(text))
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification(text))
+        } catch (_: Throwable) {
+            // ignore notification errors on restricted OEM builds
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -238,7 +293,7 @@ class MyraaAssistantService : Service(), TextToSpeech.OnInitListener {
         isRunning = false
         hubConnected = false
         lastStatus = "Stopped"
-        onStatusListener?.invoke(false, false, lastStatus)
+        dispatchStatus()
         ecosystem?.disconnect()
         sharedEcosystem = null
         tts?.shutdown()
